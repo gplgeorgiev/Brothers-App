@@ -6378,7 +6378,13 @@ async function saveObject() {
   if (!editingObjectId) payload.active = true;
   let result;
   if (editingObjectId) {
+    const { data: oldObj } = await db.from('objects').select('name').eq('id', editingObjectId).single();
     result = await db.from('objects').update(payload).eq('id', editingObjectId);
+    // Името се пази и като текст в записите (справките групират по него) → преименувай и там
+    if (!result.error && oldObj && oldObj.name !== name) {
+      const renameErr = await renameObjectInRecords(editingObjectId, name);
+      if (renameErr) { showToast('⚠️ Обектът е запазен, но старите записи не са преименувани: ' + renameErr, 'error'); }
+    }
   } else {
     result = await db.from('objects').insert(payload);
   }
@@ -6388,6 +6394,24 @@ async function saveObject() {
   await loadObjectsList();
   await loadObjects();
   checkEventsAlert();
+}
+
+// Смени името на обекта във всички записи, които го пазят като текст:
+// хедъри и отчитания (по object_id), редове на операциите (по header_id на хедърите му).
+// Връща текст на грешка или null.
+async function renameObjectInRecords(objectId, newName) {
+  const r1 = await db.from('operation_headers').update({ object_name: newName }).eq('object_id', objectId);
+  if (r1.error) return r1.error.message;
+  const r2 = await db.from('cashflow').update({ object_name: newName }).eq('object_id', objectId);
+  if (r2.error) return r2.error.message;
+  const { data: hdrs, error: e3 } = await fetchAllRows(() => db.from('operation_headers').select('id').eq('object_id', objectId).order('id'));
+  if (e3) return e3.message;
+  const ids = (hdrs || []).map(h => h.id);
+  for (let i = 0; i < ids.length; i += 200) {
+    const r4 = await db.from('operations').update({ object_name: newName }).in('header_id', ids.slice(i, i + 200)).not('object_name', 'is', null);
+    if (r4.error) return r4.error.message;
+  }
+  return null;
 }
 
 async function deleteObject(id) {
