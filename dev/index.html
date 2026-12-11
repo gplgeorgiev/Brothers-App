@@ -6332,7 +6332,6 @@ function openObjectModal() {
   document.getElementById('objType').value = 'vending';
   document.getElementById('objKmFromBase').value = '';
   document.getElementById('objRent').value = '';
-  document.getElementById('objRentDay').value = '';
   document.getElementById('objTargetWeekly').value = '';
   document.getElementById('objKPercent').value = '';
   document.getElementById('objLat').value = '';
@@ -6353,7 +6352,6 @@ async function editObject(id) {
   document.getElementById('objType').value = o.type === 'spiral' ? 'spiral' : 'vending';
   document.getElementById('objKmFromBase').value = o.km_from_base || '';
   document.getElementById('objRent').value = o.rent || '';
-  document.getElementById('objRentDay').value = o.rent_day || '';
   document.getElementById('objTargetWeekly').value = o.target_weekly || '';
   document.getElementById('objKPercent').value = o.k_percent || '';
   document.getElementById('objLat').value = o.lat || '';
@@ -6366,15 +6364,13 @@ async function saveObject() {
   const type = document.getElementById('objType').value || 'vending';
   const km = parseFloat(document.getElementById('objKmFromBase').value.replace(',', '.')) || 0;
   const rent = parseFloat(document.getElementById('objRent').value.replace(',', '.')) || 0;
-  const rentDayRaw = parseInt(document.getElementById('objRentDay').value) || null;
-  const rentDay = (rentDayRaw && rentDayRaw >= 1 && rentDayRaw <= 31) ? rentDayRaw : null;
   const targetWeekly = parseFloat(document.getElementById('objTargetWeekly').value.replace(',', '.')) || 0;
   const kPercent = parseFloat(document.getElementById('objKPercent').value.replace(',', '.')) || 0;
   const lat = parseFloat(document.getElementById('objLat').value.replace(',', '.')) || null;
   const lng = parseFloat(document.getElementById('objLng').value.replace(',', '.')) || null;
   if (!name) { showToast('Попълни име!', 'error'); return; }
 
-  const payload = { name, type, km_from_base: km, rent, rent_day: rentDay, target_weekly: targetWeekly, k_percent: kPercent, lat, lng };
+  const payload = { name, type, km_from_base: km, rent, target_weekly: targetWeekly, k_percent: kPercent, lat, lng };
   if (!editingObjectId) payload.active = true;
   let result;
   if (editingObjectId) {
@@ -6388,7 +6384,6 @@ async function saveObject() {
   closeObjectModal();
   await loadObjectsList();
   await loadObjects();
-  checkEventsAlert();
 }
 
 async function deleteObject(id) {
@@ -6905,10 +6900,6 @@ function openVehicleModal() {
   document.getElementById('vehLicense').value = '';
   document.getElementById('vehConsumption').value = '';
   document.getElementById('vehPrice').value = '';
-  document.getElementById('vehInsurance').value = '';
-  document.getElementById('vehInspection').value = '';
-  document.getElementById('vehCasco').value = '';
-  document.getElementById('vehVignette').value = '';
   document.getElementById('vehicleModal').style.display = 'flex';
 }
 
@@ -6925,10 +6916,6 @@ async function editVehicle(id) {
   document.getElementById('vehLicense').value = v.license || '';
   document.getElementById('vehConsumption').value = v.fuel_consumption || '';
   document.getElementById('vehPrice').value = v.fuel_price || '';
-  document.getElementById('vehInsurance').value = v.insurance_until || '';
-  document.getElementById('vehInspection').value = v.inspection_until || '';
-  document.getElementById('vehCasco').value = v.casco_until || '';
-  document.getElementById('vehVignette').value = v.vignette_until || '';
   document.getElementById('vehicleModal').style.display = 'flex';
 }
 
@@ -6939,12 +6926,7 @@ async function saveVehicle() {
   const price = parseFloat(document.getElementById('vehPrice').value.replace(',', '.')) || 0;
   if (!name) { showToast('Попълни име!', 'error'); return; }
 
-  const _d = id => document.getElementById(id).value || null;
-  const payload = {
-    name, license, fuel_consumption: consumption, fuel_price: price,
-    insurance_until: _d('vehInsurance'), inspection_until: _d('vehInspection'),
-    casco_until: _d('vehCasco'), vignette_until: _d('vehVignette')
-  };
+  const payload = { name, license, fuel_consumption: consumption, fuel_price: price };
   let result;
   if (editingVehicleId) {
     result = await db.from('vehicles').update(payload).eq('id', editingVehicleId);
@@ -6955,7 +6937,6 @@ async function saveVehicle() {
   showToast('✅ Запазено', 'success');
   closeVehicleModal();
   await loadVehiclesList();
-  checkEventsAlert();
 }
 
 async function deleteVehicle(id) {
@@ -8074,15 +8055,9 @@ function restockPreviousMonth() {
       <label>КМ ОТ БАЗА (една посока)</label>
       <input type="text" id="objKmFromBase" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*" placeholder="напр. 42.5">
     </div>
-    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-      <div class="field">
-        <label>МЕСЕЧЕН НАЕМ</label>
-        <input type="text" id="objRent" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*" placeholder="напр. 35.79">
-      </div>
-      <div class="field">
-        <label>ДЕН ЗА НАЕМ (1–31)</label>
-        <input type="number" id="objRentDay" inputmode="numeric" min="1" max="31" placeholder="напр. 5">
-      </div>
+    <div class="field">
+      <label>МЕСЕЧЕН НАЕМ</label>
+      <input type="text" id="objRent" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*" placeholder="напр. 35.79">
     </div>
     <div class="field">
       <label>СЕДМИЧЕН ТАРГЕТ (EUR)</label>
@@ -8163,25 +8138,6 @@ function restockPreviousMonth() {
     <div class="field">
       <label>ЦЕНА НА ЛИТЪР</label>
       <input type="text" id="vehPrice" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*" placeholder="1.29">
-    </div>
-    <div class="section-label" style="margin-top:4px;">Срокове (по избор)</div>
-    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-      <div class="field" style="margin-bottom:8px;">
-        <label>🛡 ГРАЖД. ОТГОВОРНОСТ</label>
-        <input type="date" id="vehInsurance">
-      </div>
-      <div class="field" style="margin-bottom:8px;">
-        <label>🔧 ТЕХ. ПРЕГЛЕД</label>
-        <input type="date" id="vehInspection">
-      </div>
-      <div class="field" style="margin-bottom:8px;">
-        <label>🚗 КАСКО</label>
-        <input type="date" id="vehCasco">
-      </div>
-      <div class="field" style="margin-bottom:8px;">
-        <label>🏷 ВИНЕТКА</label>
-        <input type="date" id="vehVignette">
-      </div>
     </div>
     <div class="modal-btns">
       <button class="cancel" onclick="closeVehicleModal()">Откажи</button>
