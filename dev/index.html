@@ -2407,6 +2407,7 @@ async function submitRestock() {
 
   // Валидация на брояч и дата
   const counterVal2 = parseInt(document.getElementById('counterInput').value) || null;
+  let counterMode = 'normal';  // 'reset' = нова машина / нов брояч → ново начало
   if (counterVal2) {
     // последният валиден брояч на обекта (без изтрити отчитания)
     const { data: lastCf } = await db.from('cashflow')
@@ -2425,10 +2426,8 @@ async function submitRestock() {
         reenable();
         return;
       }
-      if (counterVal2 < lastCf[0].counter && !(await confirmCounterReset(counterVal2, lastCf[0].counter))) {
-        reenable();
-        return;
-      }
+      counterMode = await reviewCounter(parseInt(objectId), counterVal2, lastCf[0], date);
+      if (!counterMode) { reenable(); return; }
     }
   }
 
@@ -2510,7 +2509,7 @@ async function submitRestock() {
   let cashflowDrinksSold = 0;
   if (counterVal2 && obj) {
     // ползвай върнатата стойност директно (без повторна заявка → без race)
-    cashflowDrinksSold = (await createCashflowEntry(counterVal2, obj, tech, date, header.id)) || 0;
+    cashflowDrinksSold = (await createCashflowEntry(counterVal2, obj, tech, date, header.id, counterMode === 'reset')) || 0;
   }
 
   // СТЪПКА 4: АВТО ПРОДУКТИ - чаши, бъркалки (auto_add=true) по drinks_sold от cashflow
@@ -2572,7 +2571,7 @@ async function submitRestock() {
   reenable();
 }
 
-async function createCashflowEntry(counter, obj, tech, date, operationId) {
+async function createCashflowEntry(counter, obj, tech, date, operationId, isReset = false) {
   // Намери предишния запис за обекта — максималния брояч преди текущия
   // Сортираме по date DESC, после по id DESC за да вземем последния в деня
   const { data: prevEntries } = await db
@@ -2604,8 +2603,8 @@ async function createCashflowEntry(counter, obj, tech, date, operationId) {
 
   let prevCounter = prevEntry?.counter ?? null;
   let prevDate = prevEntry?.date ?? null;
-  // По-малък брояч = сменена машина / нулиран брояч (потвърдено при записа) → ново начало
-  if (prevCounter != null && counter < prevCounter) { prevCounter = null; prevDate = null; }
+  // Сменена машина / брояч (потвърдено при записа) или по-малък брояч → ново начало
+  if (isReset || (prevCounter != null && counter < prevCounter)) { prevCounter = null; prevDate = null; }
   const drinksSold = prevCounter != null ? counter - prevCounter : null;
 
   // Изчисли дни между посещенията
@@ -2635,7 +2634,8 @@ async function createCashflowEntry(counter, obj, tech, date, operationId) {
     technician_id: tech?.id,
     technician_name: tech?.name,
     operation_id: operationId, // header_id от operation_headers
-    status: 'pending'
+    status: 'pending',
+    ...(isReset ? { counter_reset: true } : {})
   });
   return drinksSold;  // върни пряко, за да не се чете с повторна заявка (race)
 }
@@ -2758,8 +2758,14 @@ async function saveEditCf() {
   // Валидация на брояча — спрямо предишния валиден брояч (без изтрити), не записания prev_counter
   if (counter) {
     const prevE = await findPrevCounter(cf.object_id, cf.date, cf.id);
-    const isReset = !!prevE && counter < prevE.counter;
-    if (isReset && !(await confirmCounterReset(counter, prevE.counter))) { reenableEdit(); return; }
+    // Формата идва с текущия брояч → проверяваме само ако е променен
+    let mode = cf.counter_reset ? 'reset' : 'normal';
+    if (!cf.counter_reset && counter !== cf.counter) {
+      mode = await reviewCounter(cf.object_id, counter, prevE, cf.date);
+      if (!mode) { reenableEdit(); return; }
+    }
+    const isReset = mode === 'reset' || (!!prevE && counter < prevE.counter);
+    if (mode === 'reset' && !cf.counter_reset) update.counter_reset = true;
     update.counter = counter;
 
     // drinks_sold и check_value (нужни и за авто-продуктите по-долу); при ново начало — без продажби
@@ -2912,9 +2918,67 @@ async function saveEditCf() {
   if (editBtn) { editBtn.disabled = false; editBtn.innerHTML = editBtn.dataset.origText || '✓ Запиши'; }
 }
 
-// Смяна на машина / нулиран брояч: потвърждение при по-малък брояч от предишния
-function confirmCounterReset(counter, prevCounter) {
-  return showConfirm(`Броячът (${counter}) е по-малък от предишния (${prevCounter}).<br><br>Сменена ли е машината или нулиран броячът?<br><span style="font-size:13px; font-weight:500; color:var(--text2);">Ако да, оттук започва ново броене: за този период няма да се изчислят продадени напитки и очакван приход.</span>`);
+// Диалог с няколко избора (бутоните един под друг). Връща value на избрания бутон.
+function showChoice(message, choices) {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:300;display:flex;align-items:flex-end;justify-content:center;';
+    overlay.innerHTML = `
+      <div style="background:var(--bg2);border-radius:20px 20px 0 0;padding:24px;width:100%;max-width:480px;">
+        <div style="font-size:15px;font-weight:700;margin-bottom:20px;text-align:center;">${message}</div>
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          ${choices.map((c, i) => `<button data-i="${i}" style="padding:14px;border-radius:12px;font-size:15px;font-weight:700;cursor:pointer;font-family:var(--font);${c.primary ? 'border:none;background:var(--accent);color:#fff;' : 'border:1px solid var(--border);background:var(--bg3);color:var(--text2);'}">${c.label}</button>`).join('')}
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    overlay.querySelectorAll('button[data-i]').forEach(b => b.onclick = () => {
+      document.body.removeChild(overlay);
+      resolve(choices[+b.dataset.i].value);
+    });
+  });
+}
+
+// Обичаен брой напитки за `days` дни: средно на ден от последните 5 посещения до `prev`;
+// без история — по таргета на обекта (таргет EUR / EUR на напитка). null ако няма от какво.
+async function expectedDrinks(objectId, prev, days) {
+  const { data: hist } = await db.from('cashflow')
+    .select('drinks_sold, days_since_last')
+    .eq('object_id', objectId)
+    .not('counter', 'is', null)
+    .not('drinks_sold', 'is', null)
+    .is('deleted_at', null)
+    .gt('days_since_last', 0)
+    .lte('date', prev.date)
+    .order('date', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(5);
+  const sumDrinks = (hist || []).reduce((t, h) => t + (h.drinks_sold || 0), 0);
+  const sumDays = (hist || []).reduce((t, h) => t + (h.days_since_last || 0), 0);
+  if (sumDays > 0 && sumDrinks > 0) return sumDrinks / sumDays * days;
+  const { data: obj } = await db.from('objects').select('target_weekly, k_percent').eq('id', objectId).single();
+  if (obj?.target_weekly > 0 && obj?.k_percent > 0) return (obj.target_weekly / 7) / obj.k_percent * days;
+  return null;
+}
+
+// Проверка на въведен брояч спрямо предишния валиден (prev = {counter, date} или null).
+// По-малък брояч или твърде голям скок (> 3× обичайното и поне +100; без история > 3000)
+// → потребителят избира. Връща 'normal', 'reset' (нова машина/брояч → ново начало) или null (поправи).
+async function reviewCounter(objectId, counter, prev, date) {
+  if (!prev) return 'normal';
+  const fix = { label: '✏️ Поправи броя', value: null };
+  const reset = { label: '🔄 Нова машина / нов брояч — ново начало', value: 'reset' };
+  const note = '<br><span style="font-size:13px; font-weight:500; color:var(--text2);">При „ново начало" за този период не се изчисляват продадени напитки и очакван приход.</span>';
+  if (counter < prev.counter) {
+    return showChoice(`Броячът (${counter}) е по-малък от предишния (${prev.counter}).<br><br>Сменена ли е машината или броячът?${note}`, [fix, { ...reset, primary: true }]);
+  }
+  const drinks = counter - prev.counter;
+  const days = Math.max(1, Math.round((new Date(date) - new Date(prev.date)) / 86400000));
+  const expected = await expectedDrinks(objectId, prev, days);
+  const tooBig = expected != null ? (drinks > 3 * expected && drinks - expected > 100) : drinks > 3000;
+  if (!tooBig) return 'normal';
+  const usual = expected != null ? ` Обичайно за ${days} дни са около ${Math.round(expected)}.` : '';
+  return showChoice(`Броячът (${counter}) показва ${drinks} напитки за ${days} дни спрямо предишния (${prev.counter}).${usual}<br><br>Грешно въвеждане ли е, или е сменена машината / броячът?${note}`,
+    [{ ...fix, primary: true }, reset, { label: '✓ Вярно е — запиши', value: 'normal' }]);
 }
 
 // Предишният валиден брояч на обекта преди даден запис (без изтрити): по-ранна дата,
@@ -2933,12 +2997,12 @@ async function findPrevCounter(objectId, date, beforeId) {
 }
 
 // Преизчисли веригата отчитания на обект: всеки брояч спрямо предишния валиден (без изтрити).
-// По-малък брояч от предишния = сменена машина / нулиран брояч → ново начало (без продажби).
+// Ново начало (без продажби): маркиран counter_reset (сменена машина / брояч) или по-малък брояч.
 // Записва само редовете, в които нещо се променя.
 async function recalcCashflowChain(objectId) {
   const { data: obj } = await db.from('objects').select('k_percent, target_weekly').eq('id', objectId).single();
   const { data: entries } = await fetchAllRows(() => db.from('cashflow')
-    .select('id, date, counter, prev_counter, prev_date, drinks_sold, check_value, days_since_last, target')
+    .select('id, date, counter, counter_reset, prev_counter, prev_date, drinks_sold, check_value, days_since_last, target')
     .eq('object_id', objectId)
     .not('counter', 'is', null)
     .is('deleted_at', null)
@@ -2948,7 +3012,7 @@ async function recalcCashflowChain(objectId) {
     : (typeof b === 'number' ? Number(a) === b : String(a) === String(b));
   let prev = null;
   for (const e of entries || []) {
-    const base = !prev || e.counter < prev.counter;  // първи запис или ново начало
+    const base = !prev || e.counter_reset || e.counter < prev.counter;  // първи запис или ново начало
     const drinks = base ? null : e.counter - prev.counter;
     const days = base ? null : Math.round((new Date(e.date) - new Date(prev.date)) / 86400000);
     const check = drinks && obj ? drinks * (obj.k_percent || 0) : 0;
