@@ -2408,21 +2408,24 @@ async function submitRestock() {
   // Валидация на брояч и дата
   const counterVal2 = parseInt(document.getElementById('counterInput').value) || null;
   if (counterVal2) {
+    // последният валиден брояч на обекта (без изтрити отчитания)
     const { data: lastCf } = await db.from('cashflow')
       .select('counter, date')
       .eq('object_id', parseInt(objectId))
+      .not('counter', 'is', null)
+      .is('deleted_at', null)
       .order('date', { ascending: false })
+      .order('id', { ascending: false })
       .limit(1);
     if (lastCf?.[0]) {
-      if (counterVal2 < lastCf[0].counter) {
-        showToast(`❌ Броячът (${counterVal2}) е по-малък от предишния (${lastCf[0].counter})!`, 'error');
-        reenable();
-        return;
-      }
       const lastDate = new Date(lastCf[0].date);
       const curDate = new Date(date);
       if (curDate < lastDate) {
         showToast(`❌ Датата е по-ранна от предишния запис (${lastCf[0].date})!`, 'error');
+        reenable();
+        return;
+      }
+      if (counterVal2 < lastCf[0].counter && !(await confirmCounterReset(counterVal2, lastCf[0].counter))) {
         reenable();
         return;
       }
@@ -2599,8 +2602,10 @@ async function createCashflowEntry(counter, obj, tech, date, operationId) {
     prevEntry = sameDay?.[0] || null;
   }
 
-  const prevCounter = prevEntry?.counter ?? null;
-  const prevDate = prevEntry?.date ?? null;
+  let prevCounter = prevEntry?.counter ?? null;
+  let prevDate = prevEntry?.date ?? null;
+  // По-малък брояч = сменена машина / нулиран брояч (потвърдено при записа) → ново начало
+  if (prevCounter != null && counter < prevCounter) { prevCounter = null; prevDate = null; }
   const drinksSold = prevCounter != null ? counter - prevCounter : null;
 
   // Изчисли дни между посещенията
@@ -2748,34 +2753,22 @@ async function saveEditCf() {
 
   const obj = objects.find(o => o.id === cf.object_id);
   const update = {};
+  const reenableEdit = () => { if (editBtn) { editBtn.disabled = false; editBtn.innerHTML = editBtn.dataset.origText || '✓ Запиши'; } };
 
-  // Валидация на брояча
+  // Валидация на брояча — спрямо предишния валиден брояч (без изтрити), не записания prev_counter
   if (counter) {
-    if (cf.prev_counter != null && counter <= cf.prev_counter) {
-      showToast(`❌ Броячът (${counter}) трябва да е по-голям от предишния (${cf.prev_counter})!`, 'error');
-      return;
-    }
+    const prevE = await findPrevCounter(cf.object_id, cf.date, cf.id);
+    const isReset = !!prevE && counter < prevE.counter;
+    if (isReset && !(await confirmCounterReset(counter, prevE.counter))) { reenableEdit(); return; }
     update.counter = counter;
 
-    // Преизчисли drinks_sold и check_value
-    if (cf.prev_counter != null) {
-      update.drinks_sold = counter - cf.prev_counter;
-      if (obj) {
-        update.check_value = parseFloat((update.drinks_sold * (obj.k_percent || 0)).toFixed(2));
-      }
+    // drinks_sold и check_value (нужни и за авто-продуктите по-долу); при ново начало — без продажби
+    if (prevE) {
+      update.drinks_sold = isReset ? null : counter - prevE.counter;
+      update.check_value = update.drinks_sold && obj ? parseFloat((update.drinks_sold * (obj.k_percent || 0)).toFixed(2)) : null;
     }
   }
-
-  // Преизчисли days_since_last и target
-  if (cf.prev_date) {
-    const d1 = new Date(cf.date);
-    const d2 = new Date(cf.prev_date);
-    const days = Math.round((d1 - d2) / (1000 * 60 * 60 * 24));
-    update.days_since_last = days;
-    if (obj) {
-      update.target = parseFloat(((obj.target_weekly / 7) * days).toFixed(2));
-    }
-  }
+  // prev_counter, prev_date, days_since_last и target се преизчисляват от recalcCashflowChain след записа
 
   if (cash) {
     update.cash = cash;
@@ -2786,12 +2779,8 @@ async function saveEditCf() {
   const { error } = await db.from('cashflow').update(newTech ? { ...update, technician_id: newTechId, technician_name: newTech.name } : update).eq('id', currentEditCfId);
   if (error) { showToast('❌ ' + error.message, 'error'); return; }
 
-  // Каскадно обнови следващите записи ако има брояч
-  const newCounter = counter || cf.counter;
-  console.log('Cascade check - counter:', counter, 'cf.counter:', cf.counter, 'newCounter:', newCounter);
-  if (newCounter) {
-    await recalcNextCashflow(cf.object_id, cf.date, newCounter, currentEditCfId);
-  }
+  // Преизчисли веригата отчитания на обекта (този и следващите записи)
+  if (counter || cf.counter) await recalcCashflowChain(cf.object_id);
 
   // Обнови operations ако има cash (записи 701 и 501)
   if (cash) {
@@ -2840,7 +2829,8 @@ async function saveEditCf() {
 
   // ОПРЕСНЯВАНЕ НА AUTO-ADD ПРОДУКТИТЕ (Чаши, Бъркалки)
   // Намери header-а от зареждането (cf.operation_id)
-  if (cf.operation_id && update.drinks_sold != null) {
+  // (и при ново начало: drinks_sold = null → старите авто редове се махат, нови не се добавят)
+  if (cf.operation_id && 'drinks_sold' in update) {
     const autoProducts = allProducts.filter(p => p.auto_add);
     if (autoProducts.length) {
       // Изтрий старите auto редове за този хедър
@@ -2922,58 +2912,59 @@ async function saveEditCf() {
   if (editBtn) { editBtn.disabled = false; editBtn.innerHTML = editBtn.dataset.origText || '✓ Запиши'; }
 }
 
-async function recalcNextCashflow(objectId, fromDate, newPrevCounter, fromId) {
-  const obj = objects.find(o => o.id === objectId);
+// Смяна на машина / нулиран брояч: потвърждение при по-малък брояч от предишния
+function confirmCounterReset(counter, prevCounter) {
+  return showConfirm(`Броячът (${counter}) е по-малък от предишния (${prevCounter}).<br><br>Сменена ли е машината или нулиран броячът?<br><span style="font-size:13px; font-weight:500; color:var(--text2);">Ако да, оттук започва ново броене: за този период няма да се изчислят продадени напитки и очакван приход.</span>`);
+}
 
-  // Вземи само записите СЛЕД текущия (по-голям id в същия ден или следващи дни)
-  // Ползваме директно подадения id
-  const currentId = fromId || 0;
-  console.log('currentId used:', currentId);
-
-  // Вземи всички следващи записи за обекта с по-голям id
-  const { data: nextEntries } = await db.from('cashflow')
-    .select('*')
+// Предишният валиден брояч на обекта преди даден запис (без изтрити): по-ранна дата,
+// или същата дата с по-малък id
+async function findPrevCounter(objectId, date, beforeId) {
+  const { data } = await db.from('cashflow')
+    .select('id, counter, date')
     .eq('object_id', objectId)
     .not('counter', 'is', null)
     .is('deleted_at', null)
-    .gt('id', currentId)
-    .order('id', { ascending: true });
+    .lte('date', date)
+    .order('date', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(50);
+  return (data || []).find(e => e.date < date || (e.date === date && e.id < beforeId)) || null;
+}
 
-  console.log('recalcNextCashflow:', { objectId, currentId, newPrevCounter, count: nextEntries?.length });
-
-  if (!nextEntries?.length) return;
-
-  let prevCounter = newPrevCounter;
-  let prevDate = fromDate;
-
-  for (const entry of nextEntries) {
-    const drinksSold = entry.counter != null ? entry.counter - prevCounter : null;
-    const checkValue = drinksSold != null && obj
-      ? parseFloat((drinksSold * (obj.k_percent || 0)).toFixed(2))
-      : null;
-
-    // Преизчисли days_since_last и target
-    const d1 = new Date(entry.date);
-    const d2 = new Date(prevDate);
-    const daysSinceLast = Math.round((d1 - d2) / (1000 * 60 * 60 * 24));
-    const target = obj && daysSinceLast > 0
-      ? parseFloat(((obj.target_weekly / 7) * daysSinceLast).toFixed(2))
-      : null;
-
-    if (!entry.id) { console.warn('Skipping entry with null id'); continue; }
-    console.log('Updating cashflow id:', entry.id, 'prev_counter:', prevCounter, 'drinks_sold:', drinksSold);
-    await db.from('cashflow').update({
-      prev_counter: prevCounter,
-      prev_date: prevDate,
-      drinks_sold: drinksSold,
-      check_value: checkValue,
-      days_since_last: daysSinceLast,
-      target
-    }).eq('id', entry.id);
-
-    // Следващия запис ползва текущия брояч и дата
-    if (entry.counter != null) prevCounter = entry.counter;
-    prevDate = entry.date;
+// Преизчисли веригата отчитания на обект: всеки брояч спрямо предишния валиден (без изтрити).
+// По-малък брояч от предишния = сменена машина / нулиран брояч → ново начало (без продажби).
+// Записва само редовете, в които нещо се променя.
+async function recalcCashflowChain(objectId) {
+  const { data: obj } = await db.from('objects').select('k_percent, target_weekly').eq('id', objectId).single();
+  const { data: entries } = await fetchAllRows(() => db.from('cashflow')
+    .select('id, date, counter, prev_counter, prev_date, drinks_sold, check_value, days_since_last, target')
+    .eq('object_id', objectId)
+    .not('counter', 'is', null)
+    .is('deleted_at', null)
+    .order('date', { ascending: true })
+    .order('id', { ascending: true }));
+  const same = (a, b) => (a == null || b == null) ? (a == null && b == null)
+    : (typeof b === 'number' ? Number(a) === b : String(a) === String(b));
+  let prev = null;
+  for (const e of entries || []) {
+    const base = !prev || e.counter < prev.counter;  // първи запис или ново начало
+    const drinks = base ? null : e.counter - prev.counter;
+    const days = base ? null : Math.round((new Date(e.date) - new Date(prev.date)) / 86400000);
+    const check = drinks && obj ? drinks * (obj.k_percent || 0) : 0;
+    const target = days && obj ? ((obj.target_weekly || 0) / 7) * days : 0;
+    const calc = {
+      prev_counter: base ? null : prev.counter,
+      prev_date: base ? null : prev.date,
+      drinks_sold: drinks,
+      days_since_last: days,
+      check_value: check ? parseFloat(check.toFixed(2)) : null,
+      target: target ? parseFloat(target.toFixed(2)) : null
+    };
+    if (Object.keys(calc).some(k => !same(e[k], calc[k]))) {
+      await db.from('cashflow').update(calc).eq('id', e.id);
+    }
+    prev = e;
   }
 }
 
@@ -3291,7 +3282,7 @@ function addEditLine_unused() {
 async function deleteHeader(id) {
   if (!confirm('Преместване в кошчето?')) return;
   const now = new Date().toISOString();
-  const { data: _hdr } = await db.from('operation_headers').select('cashflow_id, op_type').eq('id', id).single();
+  const { data: _hdr } = await db.from('operation_headers').select('cashflow_id, op_type, object_id').eq('id', id).single();
   if (_hdr && _hdr.cashflow_id && _hdr.op_type === 'restock') {
     // спирала (натрупано Отчитане): изтрий зареждането и преизчисли Отчитането
     await db.from('operations').update({ deleted_at: now }).eq('header_id', id);
@@ -3303,6 +3294,8 @@ async function deleteHeader(id) {
     await db.from('operations').update({ deleted_at: now }).eq('header_id', id);
     const { error } = await db.from('operation_headers').update({ deleted_at: now }).eq('id', id);
     if (error) { showToast('❌ ' + error.message, 'error'); return; }
+    // изтритият брояч вече не участва → следващите отчитания се смятат спрямо предишния валиден
+    if (_hdr?.op_type === 'restock' && _hdr.object_id) await recalcCashflowChain(_hdr.object_id);
   }
   showToast('🗑 Преместено в кошчето', 'success');
   await loadRestockHistory();
@@ -5233,6 +5226,9 @@ async function restoreHeader(id) {
   // Restore operations and cashflow свързани
   await db.from('operations').update({ deleted_at: null }).eq('header_id', id);
   await db.from('cashflow').update({ deleted_at: null }).eq('operation_id', id);
+  // възстановеният брояч отново участва във веригата на обекта
+  const { data: _rh } = await db.from('operation_headers').select('op_type, object_id').eq('id', id).single();
+  if (_rh?.op_type === 'restock' && _rh.object_id) await recalcCashflowChain(_rh.object_id);
   showToast('✅ Възстановено!', 'success');
   loadTrash();
 }
