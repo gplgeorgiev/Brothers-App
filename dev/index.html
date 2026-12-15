@@ -2591,34 +2591,11 @@ async function submitRestock() {
 }
 
 async function createCashflowEntry(counter, obj, tech, date, operationId, isReset = false) {
-  // Намери предишния запис за обекта — максималния брояч преди текущия
-  // Сортираме по date DESC, после по id DESC за да вземем последния в деня
-  const { data: prevEntries } = await db
-    .from('cashflow')
-    .select('id, counter, date')
-    .eq('object_id', obj.id)
-    .lt('date', date)
-    .not('counter', 'is', null)
-    .is('deleted_at', null)
-    .order('date', { ascending: false })
-    .order('id', { ascending: false })
-    .limit(1);
-
-  // Ако няма запис от предишен ден, провери в същия ден с по-малък id
-  let prevEntry = prevEntries?.[0] || null;
-  if (!prevEntry) {
-    const { data: sameDay } = await db
-      .from('cashflow')
-      .select('id, counter, date')
-      .eq('object_id', obj.id)
-      .eq('date', date)
-      .not('counter', 'is', null)
-      .is('deleted_at', null)
-      .lt('operation_id', operationId)
-      .order('id', { ascending: false })
-      .limit(1);
-    prevEntry = sameDay?.[0] || null;
-  }
+  // Предишният валиден брояч: последният до тази дата, вкл. по-ранните записи от същия ден
+  // (новият запис още не е вмъкнат, затова всички в деня са преди него).
+  // Преди се гледаше същият ден само ако нямаше по-ранни дни → второ зареждане в деня
+  // се сравняваше с брояча от предходния ден.
+  const prevEntry = await findPrevCounter(obj.id, date, Infinity);
 
   let prevCounter = prevEntry?.counter ?? null;
   let prevDate = prevEntry?.date ?? null;
