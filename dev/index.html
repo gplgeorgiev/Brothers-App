@@ -441,8 +441,7 @@ input.qty-big-input {
         <button class="ocr-btn" onclick="triggerCamera()" title="Снимай брояча">📷</button>
         <button class="ocr-btn" onclick="triggerGallery()" title="От галерия">🖼️</button>
       </div>
-      <div id="counterResetWrap" style="display:none; margin-top:10px; padding:10px 12px; background:rgba(217,119,6,0.08); border-radius:10px;">
-        <div id="counterResetMsg" style="font-size:12px; font-weight:600; color:var(--amber); margin-bottom:8px;"></div>
+      <div id="counterResetWrap" style="display:none; margin-top:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
           <input type="checkbox" id="counterResetChk" class="custom-checkbox" style="flex-shrink:0;">
           <span onclick="document.getElementById('counterResetChk').click()" style="cursor:pointer; user-select:none; font-size:13px; color:var(--text2);">🔄 Сменена машина / брояч</span>
@@ -598,8 +597,7 @@ input.qty-big-input {
     <div class="field">
       <label>БРОЯЧ</label>
       <input type="number" inputmode="decimal" id="editCfCounter" placeholder="напр. 12450" oninput="scheduleCounterHint(true)">
-      <div id="editCfResetWrap" style="display:none; margin-top:10px; padding:10px 12px; background:rgba(217,119,6,0.08); border-radius:10px;">
-        <div id="editCfResetMsg" style="font-size:12px; font-weight:600; color:var(--amber); margin-bottom:8px;"></div>
+      <div id="editCfResetWrap" style="display:none; margin-top:10px;">
         <div style="display:flex; align-items:center; gap:10px;">
           <input type="checkbox" id="editCfCounterReset" class="custom-checkbox" style="flex-shrink:0;">
           <span onclick="document.getElementById('editCfCounterReset').click()" style="cursor:pointer; user-select:none; font-size:13px; color:var(--text2);">🔄 Сменена машина / брояч</span>
@@ -2959,8 +2957,9 @@ async function counterAnomaly(objectId, counter, prev, date) {
   return { high: true, drinks, days, expected, text: `Необичайно голям брояч: ${drinks} напитки за ${days} дни${usual}.` };
 }
 
-// Отметката „Сменена машина / брояч" се показва само при необичаен брояч
-// (или в редакция, ако записът вече е маркиран). Проверката е с малко забавяне при писане.
+// Отметката „Сменена машина / брояч" се показва само при необичаен брояч (без текст —
+// обяснението е във въпроса при запис), или в редакция, ако записът вече е маркиран.
+// Проверката е с малко забавяне при писане.
 let currentEditCf = null;
 let _counterHintTimer = null, _counterHintSeq = 0;
 function scheduleCounterHint(edit = false) {
@@ -2969,8 +2968,8 @@ function scheduleCounterHint(edit = false) {
 }
 async function updateCounterHint(edit = false) {
   const ids = edit
-    ? { wrap: 'editCfResetWrap', msg: 'editCfResetMsg', chk: 'editCfCounterReset', input: 'editCfCounter' }
-    : { wrap: 'counterResetWrap', msg: 'counterResetMsg', chk: 'counterResetChk', input: 'counterInput' };
+    ? { wrap: 'editCfResetWrap', chk: 'editCfCounterReset', input: 'editCfCounter' }
+    : { wrap: 'counterResetWrap', chk: 'counterResetChk', input: 'counterInput' };
   const wrap = document.getElementById(ids.wrap);
   if (!wrap) return;
   const seq = ++_counterHintSeq;
@@ -2988,7 +2987,6 @@ async function updateCounterHint(edit = false) {
   const a = objectId ? await counterAnomaly(objectId, counter, prev, date) : null;
   if (seq !== _counterHintSeq) return;  // междувременно е пусната по-нова проверка
   const keep = edit && currentEditCf?.counter_reset;  // вече маркиран запис: остави я видима
-  document.getElementById(ids.msg).textContent = a ? a.text : (keep ? 'Записът е отбелязан като ново начало на брояча.' : '');
   wrap.style.display = (a || keep) ? 'block' : 'none';
   if (!a && !keep) document.getElementById(ids.chk).checked = false;
 }
