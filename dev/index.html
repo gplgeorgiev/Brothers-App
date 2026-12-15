@@ -437,13 +437,16 @@ input.qty-big-input {
     <div class="field" style="margin-bottom:0">
       <label>БРОЯЧ (незадължително)</label>
       <div style="display:flex; gap:8px;">
-        <input type="number" inputmode="decimal" id="counterInput" placeholder="напр. 12450" style="flex:1">
+        <input type="number" inputmode="decimal" id="counterInput" placeholder="напр. 12450" style="flex:1" oninput="scheduleCounterHint()">
         <button class="ocr-btn" onclick="triggerCamera()" title="Снимай брояча">📷</button>
         <button class="ocr-btn" onclick="triggerGallery()" title="От галерия">🖼️</button>
       </div>
-      <div style="display:flex; align-items:center; gap:10px; margin-top:10px;">
-        <input type="checkbox" id="counterResetChk" class="custom-checkbox" style="flex-shrink:0;">
-        <span onclick="document.getElementById('counterResetChk').click()" style="cursor:pointer; user-select:none; font-size:13px; color:var(--text2);">🔄 Сменена машина / брояч</span>
+      <div id="counterResetWrap" style="display:none; margin-top:10px; padding:10px 12px; background:rgba(217,119,6,0.08); border-radius:10px;">
+        <div id="counterResetMsg" style="font-size:12px; font-weight:600; color:var(--amber); margin-bottom:8px;"></div>
+        <div style="display:flex; align-items:center; gap:10px;">
+          <input type="checkbox" id="counterResetChk" class="custom-checkbox" style="flex-shrink:0;">
+          <span onclick="document.getElementById('counterResetChk').click()" style="cursor:pointer; user-select:none; font-size:13px; color:var(--text2);">🔄 Сменена машина / брояч</span>
+        </div>
       </div>
     </div>
     <!-- OCR Preview -->
@@ -497,7 +500,7 @@ input.qty-big-input {
       <div class="card">
         <div class="field" style="margin-bottom:0">
           <label>ДАТА</label>
-          <input type="date" id="dateInput" onchange="updateExtraSummary()">
+          <input type="date" id="dateInput" onchange="updateExtraSummary(); scheduleCounterHint()">
         </div>
       </div>
 
@@ -594,10 +597,13 @@ input.qty-big-input {
     <div style="font-size:15px; font-weight:800; margin-bottom:16px;" id="editCfTitle">✏️ Редакция</div>
     <div class="field">
       <label>БРОЯЧ</label>
-      <input type="number" inputmode="decimal" id="editCfCounter" placeholder="напр. 12450">
-      <div style="display:flex; align-items:center; gap:10px; margin-top:10px;">
-        <input type="checkbox" id="editCfCounterReset" class="custom-checkbox" style="flex-shrink:0;">
-        <span onclick="document.getElementById('editCfCounterReset').click()" style="cursor:pointer; user-select:none; font-size:13px; color:var(--text2);">🔄 Сменена машина / брояч</span>
+      <input type="number" inputmode="decimal" id="editCfCounter" placeholder="напр. 12450" oninput="scheduleCounterHint(true)">
+      <div id="editCfResetWrap" style="display:none; margin-top:10px; padding:10px 12px; background:rgba(217,119,6,0.08); border-radius:10px;">
+        <div id="editCfResetMsg" style="font-size:12px; font-weight:600; color:var(--amber); margin-bottom:8px;"></div>
+        <div style="display:flex; align-items:center; gap:10px;">
+          <input type="checkbox" id="editCfCounterReset" class="custom-checkbox" style="flex-shrink:0;">
+          <span onclick="document.getElementById('editCfCounterReset').click()" style="cursor:pointer; user-select:none; font-size:13px; color:var(--text2);">🔄 Сменена машина / брояч</span>
+        </div>
       </div>
     </div>
     <div class="field">
@@ -1830,6 +1836,7 @@ function updateSummary() {
 
 // ── OBJECT INFO ──
 document.getElementById('objectSelect').addEventListener('change', function() {
+  scheduleCounterHint();
   const obj = objects.find(o => o.id == this.value);
   if (obj) {
     document.getElementById('objectInfo').innerHTML = `
@@ -2333,6 +2340,7 @@ async function processOCR(input) {
           : '❌ Не е разпознат текст — опитай по-ясна снимка';
       } else {
         document.getElementById('counterInput').value = data.result;
+        scheduleCounterHint();
         status.className = 'ocr-status success';
         status.textContent = `✅ Разпознато: ${data.result} — провери и коригирай ако трябва`;
       }
@@ -2557,6 +2565,7 @@ async function submitRestock() {
   timerReset();
   document.getElementById('counterInput').value = '';
   document.getElementById('counterResetChk').checked = false;
+  document.getElementById('counterResetWrap').style.display = 'none';
   document.getElementById('commentInput').value = '';
   document.getElementById('objectSelect').value = '';
   document.getElementById('objectInfo').innerHTML = '';
@@ -2630,7 +2639,7 @@ async function createCashflowEntry(counter, obj, tech, date, operationId, isRese
   // Изчисли check_value
   const checkValue = drinksSold ? drinksSold * (obj.k_percent || 0) : null;
 
-  await db.from('cashflow').insert({
+  const { error: cfErr } = await db.from('cashflow').insert({
     date,
     object_id: obj.id,
     object_name: obj.name,
@@ -2647,6 +2656,10 @@ async function createCashflowEntry(counter, obj, tech, date, operationId, isRese
     status: 'pending',
     ...(isReset ? { counter_reset: true } : {})
   });
+  if (cfErr) {
+    showToast('❌ Отчитането (броячът) не е записано: ' + cfErr.message, 'error');
+    return 0;
+  }
   return drinksSold;  // върни пряко, за да не се чете с повторна заявка (race)
 }
 
@@ -2724,9 +2737,11 @@ async function openEditCfModal(id) {
   const { data } = await db.from('cashflow').select('*').eq('id', id).single();
   if (!data) return;
   currentEditCfId = id;
+  currentEditCf = data;
   document.getElementById('editCfTitle').textContent = `✏️ ${data.object_name} · ${data.date}`;
   document.getElementById('editCfCounter').value = data.counter || '';
   document.getElementById('editCfCounterReset').checked = !!data.counter_reset;
+  updateCounterHint(true);
   document.getElementById('editCfCash').value = data.cash || '';
   // Попълни dropdown за техник
   const techSel = document.getElementById('editCfTech');
@@ -2952,24 +2967,67 @@ async function expectedDrinks(objectId, prev, days) {
   return null;
 }
 
-// Проверка на въведен брояч спрямо предишния валиден (prev = {counter, date} или null).
-// Отметка „Сменена машина / брояч" → ново начало, без въпроси. Без нея: по-малък брояч → грешка;
-// твърде голям скок (> 3× обичайното и поне +100; без история > 3000) → „Сигурен ли си?".
-// Връща 'normal', 'reset' (ново начало) или null (спри, потребителят поправя).
-async function reviewCounter(objectId, counter, prev, date, isReset) {
-  if (isReset) return 'reset';
-  if (!prev) return 'normal';
-  if (counter < prev.counter) {
-    showToast(`❌ Броячът (${counter}) е по-малък от предишния (${prev.counter}). Поправи го или отметни „Сменена машина / брояч".`, 'error');
-    return null;
-  }
+// Необичаен брояч спрямо предишния валиден (prev = {counter, date}): по-малък, или твърде голям
+// скок (> 3× обичайното за толкова дни и поне +100; без история > 3000). Връща null или
+// { low } / { high, drinks, days, expected } с текст за потребителя.
+async function counterAnomaly(objectId, counter, prev, date) {
+  if (!prev || !counter) return null;
+  if (counter < prev.counter) return { low: true, text: `Броячът е по-малък от предишния (${prev.counter}).` };
   const drinks = counter - prev.counter;
   const days = Math.max(1, Math.round((new Date(date) - new Date(prev.date)) / 86400000));
   const expected = await expectedDrinks(objectId, prev, days);
   const tooBig = expected != null ? (drinks > 3 * expected && drinks - expected > 100) : drinks > 3000;
-  if (!tooBig) return 'normal';
+  if (!tooBig) return null;
   const usual = expected != null ? ` (обичайно около ${Math.round(expected)})` : '';
-  const ok = await showConfirm(`Броячът (${counter}) показва ${drinks} напитки за ${days} дни${usual}.<br><br>Сигурен ли си?<br><span style="font-size:13px; font-weight:500; color:var(--text2);">Ако е сменена машината или броячът, натисни „Не" и отметни „Сменена машина / брояч".</span>`);
+  return { high: true, drinks, days, expected, text: `Необичайно голям брояч: ${drinks} напитки за ${days} дни${usual}.` };
+}
+
+// Отметката „Сменена машина / брояч" се показва само при необичаен брояч
+// (или в редакция, ако записът вече е маркиран). Проверката е с малко забавяне при писане.
+let currentEditCf = null;
+let _counterHintTimer = null, _counterHintSeq = 0;
+function scheduleCounterHint(edit = false) {
+  clearTimeout(_counterHintTimer);
+  _counterHintTimer = setTimeout(() => updateCounterHint(edit), 450);
+}
+async function updateCounterHint(edit = false) {
+  const ids = edit
+    ? { wrap: 'editCfResetWrap', msg: 'editCfResetMsg', chk: 'editCfCounterReset', input: 'editCfCounter' }
+    : { wrap: 'counterResetWrap', msg: 'counterResetMsg', chk: 'counterResetChk', input: 'counterInput' };
+  const wrap = document.getElementById(ids.wrap);
+  if (!wrap) return;
+  const seq = ++_counterHintSeq;
+  const counter = parseInt(document.getElementById(ids.input).value) || null;
+  let objectId, date, prev = null;
+  if (edit) {
+    if (!currentEditCf) return;
+    objectId = currentEditCf.object_id; date = currentEditCf.date;
+    if (counter) prev = await findPrevCounter(objectId, date, currentEditCf.id);
+  } else {
+    objectId = parseInt(document.getElementById('objectSelect').value) || null;
+    date = document.getElementById('dateInput').value || getLocalDateString();
+    if (objectId && counter) prev = await findPrevCounter(objectId, date, Infinity);
+  }
+  const a = objectId ? await counterAnomaly(objectId, counter, prev, date) : null;
+  if (seq !== _counterHintSeq) return;  // междувременно е пусната по-нова проверка
+  const keep = edit && currentEditCf?.counter_reset;  // вече маркиран запис: остави я видима
+  document.getElementById(ids.msg).textContent = a ? a.text : (keep ? 'Записът е отбелязан като ново начало на брояча.' : '');
+  wrap.style.display = (a || keep) ? 'block' : 'none';
+  if (!a && !keep) document.getElementById(ids.chk).checked = false;
+}
+
+// Проверка при запис. Отметка „Сменена машина / брояч" → ново начало, без въпроси. Без нея:
+// по-малък брояч → грешка; твърде голям → „Сигурен ли си?".
+// Връща 'normal', 'reset' (ново начало) или null (спри, потребителят поправя).
+async function reviewCounter(objectId, counter, prev, date, isReset) {
+  if (isReset) return 'reset';
+  const a = await counterAnomaly(objectId, counter, prev, date);
+  if (!a) return 'normal';
+  if (a.low) {
+    showToast(`❌ Броячът (${counter}) е по-малък от предишния (${prev.counter}). Поправи го или отметни „Сменена машина / брояч".`, 'error');
+    return null;
+  }
+  const ok = await showConfirm(`${a.text}<br><br>Сигурен ли си?<br><span style="font-size:13px; font-weight:500; color:var(--text2);">Ако е сменена машината или броячът, натисни „Не" и отметни „Сменена машина / брояч".</span>`);
   return ok ? 'normal' : null;
 }
 
