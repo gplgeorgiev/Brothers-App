@@ -705,10 +705,10 @@ input.qty-big-input {
 
   <!-- 1. ОБЕКТ -->
   <div style="display:flex; align-items:center; justify-content:space-between;">
-    <div class="section-label">Обект</div>
+    <div class="section-label" id="finObjectLabel">Обект</div>
     <button onclick="openFinanceHistory()" style="background:transparent; border:1px solid var(--border); border-radius:6px; padding:5px 10px; cursor:pointer; color:var(--text2); font-size:12px; font-weight:700; font-family:var(--font);">📋 История</button>
   </div>
-  <div class="card">
+  <div class="card" id="finObjectCard">
     <div class="gps-row">
       <div class="field">
         <label>ОБЕКТ</label>
@@ -722,12 +722,33 @@ input.qty-big-input {
   <!-- 2. ТИП (по подразбиране Разход) -->
   <div class="section-label">Тип</div>
   <div class="card">
-    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-      <button id="finTypeExpense" class="type-btn active" onclick="setFinType('expense')">📤 Разход</button>
-      <button id="finTypeIncome" class="type-btn" onclick="setFinType('income')">📥 Приход</button>
+    <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px;">
+      <button id="finTypeExpense" class="type-btn active" onclick="setFinType('expense')" style="padding:14px 4px; font-size:13px;">📤 Разход</button>
+      <button id="finTypeIncome" class="type-btn" onclick="setFinType('income')" style="padding:14px 4px; font-size:13px;">📥 Приход</button>
+      <button id="finTypeTransfer" class="type-btn" onclick="setFinType('transfer')" style="padding:14px 4px; font-size:13px;">⇄ Прехвърли</button>
     </div>
   </div>
 
+  <!-- 3а. ПРЕХВЪРЛЯНЕ: каса ↔ каса / банка (само при тип Прехвърли) -->
+  <div id="finTransferSection" style="display:none;">
+    <div class="section-label">Прехвърляне</div>
+    <div class="card">
+      <div class="field">
+        <label>ОТ</label>
+        <select id="trFrom"><option value="">— избери —</option></select>
+      </div>
+      <div class="field">
+        <label>КЪМ</label>
+        <select id="trTo"><option value="">— избери —</option></select>
+      </div>
+      <div class="field" style="margin-bottom:0">
+        <label>СУМА (EUR)</label>
+        <input type="text" id="trAmount" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*" placeholder="0.00">
+      </div>
+    </div>
+  </div>
+
+  <div id="finNormalSections">
   <!-- 3. КАТЕГОРИИ -->
   <div class="section-label">Категории</div>
   <div class="card">
@@ -789,6 +810,7 @@ input.qty-big-input {
       <button id="finMethodBank" class="type-btn" onclick="setFinMethod('bank')">🏦 Банка</button>
     </div>
   </div>
+  </div><!-- /finNormalSections -->
 
   <!-- 7. ДОПЪЛНИТЕЛНИ -->
   <div class="coll-section" id="collFinExtra" style="margin-bottom:14px;">
@@ -850,6 +872,7 @@ input.qty-big-input {
         <option value="">Тип</option>
         <option value="income">Приходи</option>
         <option value="expense">Разходи</option>
+        <option value="transfer">Прехвърляния</option>
       </select>
       <select id="txFilterCategory" onchange="loadTxHistory()" style="background:var(--bg3); border:1px solid var(--border); border-radius:8px; padding:8px 10px; color:var(--text); font-size:13px; width:100%; outline:none; appearance:none; font-family:var(--font);">
         <option value="">Категория</option>
@@ -1114,6 +1137,7 @@ input.qty-big-input {
         <option value="finance_expense">Финанси - Разходи</option>
         <option value="finance_income">Финанси - Приходи</option>
         <option value="opening_balance">Начално салдо</option>
+        <option value="transfer">Прехвърляния</option>
       </select>
     </div>
   </div>
@@ -3284,6 +3308,7 @@ async function loadHistory() {
     'finance_expense': '📤 Разход',
     'finance_income': '📥 Приход',
     'opening_balance': '🏁 Начално салдо',
+    'transfer': '⇄ Прехвърляне',
     'service': '🔧 Сервиз'
   };
 
@@ -4274,12 +4299,20 @@ const FIN_CATEGORIES = {
 
 function setFinType(type) {
   finType = type;
+  const isTr = type === 'transfer';
   document.getElementById('finTypeExpense').classList.toggle('active', type === 'expense');
   document.getElementById('finTypeIncome').classList.toggle('active', type === 'income');
+  document.getElementById('finTypeTransfer').classList.toggle('active', isTr);
+  // Прехвърлянето няма обект, категории, документ, контрагент и начин на плащане
+  document.getElementById('finTransferSection').style.display = isTr ? 'block' : 'none';
+  document.getElementById('finNormalSections').style.display = isTr ? 'none' : 'block';
+  document.getElementById('finObjectLabel').style.visibility = isTr ? 'hidden' : 'visible';
+  document.getElementById('finObjectCard').style.display = isTr ? 'none' : 'block';
+  document.getElementById('finGpsStatus').style.display = isTr ? 'none' : 'block';
   finBasket = [];
   finSelectedCat = null;
   document.getElementById('finCategoryPopup').classList.remove('visible');
-  renderFinCategories();
+  if (isTr) loadTransferAccounts(); else renderFinCategories();
   renderFinBasket();
   updateFinSummary();
 }
@@ -4292,6 +4325,7 @@ function setFinMethod(method) {
 
 function renderFinCategories() {
   const wrap = document.getElementById('finCategoryScroll');
+  if (!FIN_CATEGORIES[finType]) return;  // „Прехвърли“ няма категории
   wrap.innerHTML = FIN_CATEGORIES[finType].map(c => `
     <div class="prod-card" id="fincat-${c.code}" onclick="selectFinCat('${c.code}')">
       <div class="pc-icon">${c.icon}</div>
@@ -4412,6 +4446,7 @@ function getGPSFinance() {
 async function loadFinance() {
   populateFinanceSelects();
   renderFinCategories();
+  if (finType === 'transfer') loadTransferAccounts();
 }
 
 function populateFinanceSelects() {
@@ -4448,6 +4483,7 @@ async function saveFinance() {
   const reenableFin = () => {
     if (finBtn) { finBtn.disabled = false; finBtn.innerHTML = _finOrigText || '✓ Запиши'; }
   };
+  if (finType === 'transfer') { await saveTransfer(reenableFin); return; }
 
   const objId = document.getElementById('finObjectSelect').value;
   const techId = document.getElementById('finTechSelect').value;
@@ -4556,8 +4592,8 @@ function fetchTxPage(from, size) {
   const dateFrom = document.getElementById('txFilterDateFrom')?.value || '';
   const dateTo = document.getElementById('txFilterDateTo')?.value || '';
   let q = db.from('operation_headers')
-    .select('*, operations(account_code, amount, product_name)')
-    .in('op_type', ['finance_income', 'finance_expense'])
+    .select('*, operations(account_code, amount, product_name, technician_name, entry_type, deleted_at)')
+    .in('op_type', ['finance_income', 'finance_expense', 'transfer'])
     .is('deleted_at', null)
     .order('date', { ascending: false })
     .order('created_at', { ascending: false })
@@ -4566,6 +4602,7 @@ function fetchTxPage(from, size) {
   if (paymentFilter) q = q.eq('payment_method', paymentFilter);
   if (objectFilter) q = q.eq('object_id', parseInt(objectFilter));
   if (typeFilter === 'expense') q = q.eq('op_type', 'finance_expense');
+  if (typeFilter === 'transfer') q = q.eq('op_type', 'transfer');
   if (dateFrom) q = q.gte('date', dateFrom);
   if (dateTo) q = q.lte('date', dateTo);
   return q;
@@ -4611,6 +4648,7 @@ async function loadTxHistory() {
 
 function renderTxItems(data) {
   return data.map(h => {
+    if (h.op_type === 'transfer') return renderTransferItem(h);
     const isIncome = h.op_type === 'finance_income';
     // Намери основната категория (не каса/банка)
     const mainOps = (h.operations || []).filter(o => o.account_code !== '50101' && o.account_code !== '50301');
@@ -4643,6 +4681,147 @@ function renderTxItems(data) {
       </div>
     </div>`;
   }).join('');
+}
+
+// ── ПРЕХВЪРЛЯНЕ: каса на техник ↔ каса на друг техник / банка ──
+// Записва се като хедър op_type 'transfer' (обект Администрация) с два реда:
+// кредит по сметката "от" (намалява) и дебит по сметката "към" (увеличава).
+// Каса = 50101 по техник, банка = 50301. Приходите/разходите не се засягат.
+let _trBalances = {};  // 'tech:<id>' / 'bank' → текуща наличност
+
+async function loadTransferAccounts() {
+  const fromSel = document.getElementById('trFrom'), toSel = document.getElementById('trTo');
+  if (!fromSel || !toSel) return;
+  const keepFrom = fromSel.value || ('tech:' + (document.getElementById('finTechSelect')?.value || ''));
+  const keepTo = toSel.value;
+  const { data } = await fetchAllRows(() => db.from('operations')
+    .select('account_code, amount, entry_type, technician_name, operation_headers!inner(deleted_at)')
+    .in('account_code', ['50101', '50301'])
+    .is('deleted_at', null)
+    .order('header_id', { ascending: true }));
+  const cashByName = {};
+  let bank = 0;
+  (data || []).filter(o => !o.operation_headers?.deleted_at).forEach(o => {
+    const v = (o.amount || 0) * (o.entry_type === 'D' ? 1 : -1);
+    if (o.account_code === '50301') bank += v;
+    else cashByName[o.technician_name || ''] = (cashByName[o.technician_name || ''] || 0) + v;
+  });
+  const fmt = v => v.toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  _trBalances = { bank };
+  const opts = technicians.map(t => {
+    const bal = _trBalances['tech:' + t.id] = cashByName[t.name] || 0;
+    return `<option value="tech:${t.id}">💵 ${t.name} — ${fmt(bal)}</option>`;
+  }).join('') + `<option value="bank">🏦 Банка — ${fmt(bank)}</option>`;
+  fromSel.innerHTML = '<option value="">— избери —</option>' + opts;
+  toSel.innerHTML = '<option value="">— избери —</option>' + opts;
+  fromSel.value = [...fromSel.options].some(o => o.value === keepFrom) ? keepFrom : '';
+  toSel.value = [...toSel.options].some(o => o.value === keepTo) ? keepTo : '';
+}
+
+async function saveTransfer(reenableFin) {
+  const from = document.getElementById('trFrom').value;
+  const to = document.getElementById('trTo').value;
+  const amount = parseFloat((document.getElementById('trAmount').value || '').replace(',', '.'));
+  const techId = document.getElementById('finTechSelect').value;
+  const date = document.getElementById('finDateInput').value;
+  const comment = document.getElementById('finComment').value;
+  if (!from || !to) { showToast('Избери от къде и към къде!', 'error'); reenableFin(); return; }
+  if (from === to) { showToast('„От" и „Към" трябва да са различни!', 'error'); reenableFin(); return; }
+  if (!(amount > 0)) { showToast('Въведи сума!', 'error'); reenableFin(); return; }
+  if (!techId) { showToast('Избери техник!', 'error'); reenableFin(); return; }
+  if (!date) { showToast('Избери дата!', 'error'); reenableFin(); return; }
+
+  const side = v => {
+    if (v === 'bank') return { account_code: '50301', name: null, label: 'Банка' };
+    const t = technicians.find(x => 'tech:' + x.id === v);
+    return { account_code: '50101', name: t?.name, label: t?.name || '?' };
+  };
+  const src = side(from), dst = side(to);
+  const avail = _trBalances[from] ?? 0;
+  if (amount > avail + 0.005) {
+    const ok = await showConfirm(`Наличността на ${from === 'bank' ? 'банката' : src.label} е ${avail.toFixed(2)} EUR, а прехвърляш ${amount.toFixed(2)} EUR.<br><br>Да продължа ли?`);
+    if (!ok) { reenableFin(); return; }
+  }
+
+  const tech = technicians.find(t => t.id == techId);
+  const adminObj = objects.find(o => o.type === 'admin');
+  const objName = adminObj?.name || 'Администрация';
+  const dateObj = new Date(date);
+  const { data: header, error: hdrErr } = await db.from('operation_headers').insert({
+    date,
+    object_id: adminObj?.id || null, object_name: objName,
+    technician_id: parseInt(techId), technician_name: tech?.name,
+    op_type: 'transfer',
+    total_cost: amount,
+    week_number: getWeekNumber(dateObj),
+    period: dateObj.getFullYear() + '.' + String(dateObj.getMonth() + 1).padStart(2, '0'),
+    comment: comment || null
+  }).select().single();
+  if (hdrErr) { showToast('❌ ' + hdrErr.message, 'error'); reenableFin(); return; }
+
+  // Касата е по техник; банковият ред носи името на въвеждащия (както при финансите)
+  const row = (sd, entry) => ({
+    header_id: header.id, date, object_name: objName,
+    technician_name: sd.name || tech?.name, account_code: sd.account_code,
+    amount, cost_value: amount, quantity: 1, product_name: 'Прехвърляне', entry_type: entry
+  });
+  const { error: rowsErr } = await db.from('operations').insert([row(src, 'C'), row(dst, 'D')]);
+  if (rowsErr) {
+    await db.from('operation_headers').delete().eq('id', header.id);
+    showToast('❌ ' + rowsErr.message, 'error'); reenableFin(); return;
+  }
+
+  showToast(`✅ Прехвърлени ${amount.toFixed(2)} EUR: ${src.label} → ${dst.label}`, 'success');
+  document.getElementById('trAmount').value = '';
+  document.getElementById('trTo').value = '';
+  document.getElementById('finComment').value = '';
+  loadTransferAccounts();
+  loadTxHistory();
+  reenableFin();
+}
+
+// "Георги → Банка" от двата реда на прехвърляне (кредит = от, дебит = към)
+function transferLabel(ops) {
+  const name = o => o.account_code === '50301' ? 'Банка' : (o.technician_name || '?');
+  const from = (ops || []).find(o => o.entry_type === 'C');
+  const to = (ops || []).find(o => o.entry_type === 'D');
+  return from && to ? `${name(from)} → ${name(to)}` : 'Прехвърляне';
+}
+
+// Категория за хедъри без ред 6xxxx/7xxxx, които са прехвърляне (два реда каса/банка, кредит + дебит)
+function addTransferLabels(ops, categoryByHeader) {
+  const byHdr = {};
+  (ops || []).forEach(o => (byHdr[o.header_id] = byHdr[o.header_id] || []).push(o));
+  Object.entries(byHdr).forEach(([hid, list]) => {
+    if (categoryByHeader[hid]) return;
+    const cashBank = list.every(o => o.account_code === '50101' || o.account_code === '50301');
+    if (list.length === 2 && cashBank && list.some(o => o.entry_type === 'C') && list.some(o => o.entry_type === 'D')) {
+      categoryByHeader[hid] = transferLabel(list);
+    }
+  });
+}
+
+function renderTransferItem(h) {
+  const ops = (h.operations || []).filter(o => !o.deleted_at);
+  return `
+    <div class="card" style="margin-bottom:8px; padding:12px 14px;">
+      <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:8px;">
+        <div style="flex:1; min-width:0;">
+          <div style="font-size:14px; font-weight:700; display:flex; align-items:center; gap:6px;">
+            <span style="font-size:18px;">⇄</span>
+            <span>${transferLabel(ops)}</span>
+          </div>
+          <div style="font-size:12px; color:var(--text2); margin-top:3px;">
+            ${formatDateBG(new Date(h.date))} · ${h.technician_name || '—'}
+          </div>
+          ${h.comment ? `<div style="font-size:11px; color:var(--text3);">💬 ${h.comment}</div>` : ''}
+        </div>
+        <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px; flex-shrink:0;">
+          <div style="font-size:15px; font-weight:800; font-family:var(--mono); color:var(--text);">${h.total_cost?.toFixed(2)} EUR</div>
+          <button onclick="deleteFinanceHeader(${h.id})" style="padding:4px 10px; border-radius:6px; border:1px solid var(--red); background:transparent; color:var(--red); font-size:11px; cursor:pointer;">🗑</button>
+        </div>
+      </div>
+    </div>`;
 }
 
 async function deleteFinanceHeader(id) {
@@ -4802,11 +4981,11 @@ async function loadBalanceSummary() {
   const bankOps = data.filter(o => o.account_code === '50301' && !o.operation_headers?.deleted_at);
 
   // Намери категорията от партньорския 6xxxx/7xxxx ред в същия хедър
-  const headerIds = [...new Set(cashOps.map(o => o.header_id).filter(Boolean))];
+  const headerIds = [...new Set([...cashOps, ...bankOps].map(o => o.header_id).filter(Boolean))];
   const categoryByHeader = {};
   if (headerIds.length > 0) {
     const { data: catOps } = await db.from('operations')
-      .select('header_id, account_code, product_name')
+      .select('header_id, account_code, product_name, technician_name, entry_type')
       .in('header_id', headerIds)
       .is('deleted_at', null);
     (catOps || []).forEach(o => {
@@ -4815,6 +4994,7 @@ async function loadBalanceSummary() {
         if (!categoryByHeader[o.header_id]) categoryByHeader[o.header_id] = o.product_name;
       }
     });
+    addTransferLabels(catOps, categoryByHeader);
   }
 
   // За активи (каса, банка): Дебит увеличава, Кредит намалява
@@ -4845,7 +5025,7 @@ async function loadBalanceSummary() {
         date: opDate,
         amount: amt,
         op_type: o.operation_headers?.op_type,
-        object_name: o.operation_headers?.object_name,
+        object_name: o.operation_headers?.op_type === 'transfer' ? null : o.operation_headers?.object_name,
         category: categoryByHeader[o.header_id] || null,
         contractor: o.operation_headers?.contractor,
         comment: o.operation_headers?.comment
@@ -4859,6 +5039,7 @@ async function loadBalanceSummary() {
     'finance_expense': '📤 Разход',
     'finance_income': '📥 Приход',
     'opening_balance': '🏁 Нач. салдо',
+    'transfer': '⇄ Прехвърляне',
     'service': '🔧 Сервиз'
   };
 
@@ -4891,7 +5072,7 @@ async function loadBalanceSummary() {
         date: opDate,
         amount: amt,
         op_type: o.operation_headers?.op_type,
-        object_name: o.operation_headers?.object_name,
+        object_name: o.operation_headers?.op_type === 'transfer' ? null : o.operation_headers?.object_name,
         category: categoryByHeader[o.header_id] || null,
         contractor: o.operation_headers?.contractor,
         comment: o.operation_headers?.comment
@@ -5281,6 +5462,7 @@ async function loadTrash() {
     'finance_expense': '📤 Разход',
     'finance_income': '📥 Приход',
     'opening_balance': '🏁 Начално салдо',
+    'transfer': '⇄ Прехвърляне',
     'service': '🔧 Сервиз'
   };
 
@@ -7691,6 +7873,7 @@ async function exportStatsByObject() {
     'finance_expense': 'Разход',
     'finance_income': 'Приход',
     'opening_balance': 'Нач. салдо',
+    'transfer': 'Прехвърляне',
     'service': 'Сервиз'
   };
 
@@ -7748,7 +7931,7 @@ async function exportCashByTechnician() {
   const categoryByHeader = {};
   if (headerIds.length > 0) {
     const { data: catOps } = await db.from('operations')
-      .select('header_id, account_code, product_name')
+      .select('header_id, account_code, product_name, technician_name, entry_type')
       .in('header_id', headerIds)
       .is('deleted_at', null);
     (catOps || []).forEach(o => {
@@ -7757,6 +7940,7 @@ async function exportCashByTechnician() {
         categoryByHeader[o.header_id] = o.product_name;
       }
     });
+    addTransferLabels(catOps, categoryByHeader);
   }
 
   const opLabels = {
@@ -7765,6 +7949,7 @@ async function exportCashByTechnician() {
     'finance_expense': 'Разход',
     'finance_income': 'Приход',
     'opening_balance': 'Нач. салдо',
+    'transfer': 'Прехвърляне',
     'service': 'Сервиз'
   };
 
@@ -7859,7 +8044,7 @@ async function exportBankMovements() {
   const categoryByHeader = {};
   if (headerIds.length > 0) {
     const { data: catOps } = await db.from('operations')
-      .select('header_id, account_code, product_name')
+      .select('header_id, account_code, product_name, technician_name, entry_type')
       .in('header_id', headerIds)
       .is('deleted_at', null);
     (catOps || []).forEach(o => {
@@ -7868,12 +8053,13 @@ async function exportBankMovements() {
         categoryByHeader[o.header_id] = o.product_name;
       }
     });
+    addTransferLabels(catOps, categoryByHeader);
   }
 
   const opLabels = {
     'restock': 'Зареждане', 'cash_income': 'Cash отчет',
     'finance_expense': 'Разход', 'finance_income': 'Приход',
-    'opening_balance': 'Нач. салдо', 'service': 'Сервиз'
+    'opening_balance': 'Нач. салдо', 'transfer': 'Прехвърляне', 'service': 'Сервиз'
   };
 
   let startBal = 0, periodSum = 0;
