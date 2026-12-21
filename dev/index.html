@@ -1054,6 +1054,44 @@ input.qty-big-input {
   </div>
 </div>
 
+<!-- Modal: редакция на прехвърляне (каса ↔ каса / банка) -->
+<div id="editTransferModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:200; align-items:flex-end; justify-content:center;">
+  <div style="background:var(--bg2); border-radius:20px 20px 0 0; padding:20px; width:100%; max-width:480px; max-height:90vh; overflow-y:auto;">
+    <div style="font-size:16px; font-weight:800; margin-bottom:4px;">✏️ Редакция</div>
+    <div style="font-size:13px; color:var(--text2); margin-bottom:16px;">⇄ Прехвърляне</div>
+    <div class="field" style="margin-bottom:10px;">
+      <label>ОТ</label>
+      <select id="editTrFrom" style="background:var(--bg3); border:1px solid var(--border); border-radius:10px; padding:10px 12px; color:var(--text); font-size:14px; width:100%; outline:none; appearance:none; font-family:var(--font);"></select>
+    </div>
+    <div class="field" style="margin-bottom:10px;">
+      <label>КЪМ</label>
+      <select id="editTrTo" style="background:var(--bg3); border:1px solid var(--border); border-radius:10px; padding:10px 12px; color:var(--text); font-size:14px; width:100%; outline:none; appearance:none; font-family:var(--font);"></select>
+    </div>
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+      <div class="field" style="margin-bottom:10px;">
+        <label>СУМА (EUR)</label>
+        <input type="text" id="editTrAmount" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*">
+      </div>
+      <div class="field" style="margin-bottom:10px;">
+        <label>ДАТА</label>
+        <input type="date" id="editTrDate">
+      </div>
+    </div>
+    <div class="field" style="margin-bottom:10px;">
+      <label>ТЕХНИК (въвежда)</label>
+      <select id="editTrTech" style="background:var(--bg3); border:1px solid var(--border); border-radius:10px; padding:10px 12px; color:var(--text); font-size:14px; width:100%; outline:none; appearance:none; font-family:var(--font);"></select>
+    </div>
+    <div class="field" style="margin-bottom:14px;">
+      <label>БЕЛЕЖКА</label>
+      <input type="text" id="editTrComment">
+    </div>
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+      <button onclick="closeEditTransferModal()" style="padding:14px; border-radius:12px; border:1px solid var(--border); background:var(--bg3); color:var(--text2); font-size:15px; font-weight:700; cursor:pointer; font-family:var(--font);">Отказ</button>
+      <button onclick="saveEditTransfer()" id="editTrSaveBtn" style="padding:14px; border-radius:12px; border:none; background:var(--accent); color:#fff; font-size:15px; font-weight:700; cursor:pointer; font-family:var(--font);">✓ Запази</button>
+    </div>
+  </div>
+</div>
+
 <!-- PAGE: СТАТИСТИКА -->
 <div class="page" id="page-stats">
   <!-- Период етикет (над филтъра) -->
@@ -4689,33 +4727,108 @@ function renderTxItems(data) {
 // Каса = 50101 по техник, банка = 50301. Приходите/разходите не се засягат.
 let _trBalances = {};  // 'tech:<id>' / 'bank' → текуща наличност
 
-async function loadTransferAccounts() {
-  const fromSel = document.getElementById('trFrom'), toSel = document.getElementById('trTo');
+// Попълва избора „От“/„Към“ с наличностите. В редакция (opts.exclude = id на хедъра)
+// наличностите са без самото прехвърляне, за да не се брои двойно; opts.from/to задават избора.
+async function loadTransferAccounts(opts = {}) {
+  const fromSel = document.getElementById(opts.fromId || 'trFrom'), toSel = document.getElementById(opts.toId || 'trTo');
   if (!fromSel || !toSel) return;
-  const keepFrom = fromSel.value || ('tech:' + (document.getElementById('finTechSelect')?.value || ''));
-  const keepTo = toSel.value;
+  const keepFrom = opts.from ?? (fromSel.value || ('tech:' + (document.getElementById('finTechSelect')?.value || '')));
+  const keepTo = opts.to ?? toSel.value;
   const { data } = await fetchAllRows(() => db.from('operations')
-    .select('account_code, amount, entry_type, technician_name, operation_headers!inner(deleted_at)')
+    .select('header_id, account_code, amount, entry_type, technician_name, operation_headers!inner(deleted_at)')
     .in('account_code', ['50101', '50301'])
     .is('deleted_at', null)
     .order('header_id', { ascending: true }));
   const cashByName = {};
   let bank = 0;
-  (data || []).filter(o => !o.operation_headers?.deleted_at).forEach(o => {
+  (data || []).filter(o => !o.operation_headers?.deleted_at && o.header_id !== opts.exclude).forEach(o => {
     const v = (o.amount || 0) * (o.entry_type === 'D' ? 1 : -1);
     if (o.account_code === '50301') bank += v;
     else cashByName[o.technician_name || ''] = (cashByName[o.technician_name || ''] || 0) + v;
   });
   const fmt = v => v.toLocaleString('bg-BG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   _trBalances = { bank };
-  const opts = technicians.map(t => {
+  const options = technicians.map(t => {
     const bal = _trBalances['tech:' + t.id] = cashByName[t.name] || 0;
     return `<option value="tech:${t.id}">💵 ${t.name} — ${fmt(bal)}</option>`;
   }).join('') + `<option value="bank">🏦 Банка — ${fmt(bank)}</option>`;
-  fromSel.innerHTML = '<option value="">— избери —</option>' + opts;
-  toSel.innerHTML = '<option value="">— избери —</option>' + opts;
+  fromSel.innerHTML = '<option value="">— избери —</option>' + options;
+  toSel.innerHTML = '<option value="">— избери —</option>' + options;
   fromSel.value = [...fromSel.options].some(o => o.value === keepFrom) ? keepFrom : '';
   toSel.value = [...toSel.options].some(o => o.value === keepTo) ? keepTo : '';
+}
+
+// Стойност от избора „От“/„Къде“ → сметка: 'bank' = 50301, 'tech:<id>' = 50101 на техника
+function transferSide(v) {
+  if (v === 'bank') return { account_code: '50301', name: null, label: 'Банка' };
+  const t = technicians.find(x => 'tech:' + x.id === v);
+  return { account_code: '50101', name: t?.name, label: t?.name || '?' };
+}
+// Обратното: ред на прехвърляне → стойност за избора
+function transferSideValue(o) {
+  if (!o) return '';
+  if (o.account_code === '50301') return 'bank';
+  const t = technicians.find(x => x.name === o.technician_name);
+  return t ? 'tech:' + t.id : '';
+}
+
+// ── Редакция на прехвърляне (от Финанси → История) ──
+let currentEditTrId = null, _editTrOps = [];
+async function openEditTransferModal(hdr) {
+  const { data: ops } = await db.from('operations').select('*').eq('header_id', hdr.id).is('deleted_at', null);
+  _editTrOps = ops || [];
+  currentEditTrId = hdr.id;
+  const from = _editTrOps.find(o => o.entry_type === 'C'), to = _editTrOps.find(o => o.entry_type === 'D');
+  await loadTransferAccounts({ fromId: 'editTrFrom', toId: 'editTrTo', exclude: hdr.id, from: transferSideValue(from), to: transferSideValue(to) });
+  document.getElementById('editTrAmount').value = hdr.total_cost != null ? hdr.total_cost : (from?.amount || '');
+  document.getElementById('editTrDate').value = hdr.date || '';
+  document.getElementById('editTrComment').value = hdr.comment || '';
+  document.getElementById('editTrTech').innerHTML = technicians.map(t => `<option value="${t.id}" ${t.id == hdr.technician_id ? 'selected' : ''}>${t.name}</option>`).join('');
+  document.getElementById('editTransferModal').style.display = 'flex';
+}
+function closeEditTransferModal() {
+  document.getElementById('editTransferModal').style.display = 'none';
+  currentEditTrId = null;
+}
+async function saveEditTransfer() {
+  if (!currentEditTrId) return;
+  const btn = document.getElementById('editTrSaveBtn');
+  if (btn?.disabled) return;
+  const reenable = () => { if (btn) btn.disabled = false; };
+  if (btn) btn.disabled = true;
+  const from = document.getElementById('editTrFrom').value;
+  const to = document.getElementById('editTrTo').value;
+  const amount = parseFloat((document.getElementById('editTrAmount').value || '').replace(',', '.'));
+  const date = document.getElementById('editTrDate').value;
+  const techId = parseInt(document.getElementById('editTrTech').value);
+  const comment = document.getElementById('editTrComment').value;
+  if (!from || !to) { showToast('Избери от къде и към къде!', 'error'); reenable(); return; }
+  if (from === to) { showToast('„От" и „Към" трябва да са различни!', 'error'); reenable(); return; }
+  if (!(amount > 0)) { showToast('Въведи сума!', 'error'); reenable(); return; }
+  if (!date) { showToast('Избери дата!', 'error'); reenable(); return; }
+  const src = transferSide(from), dst = transferSide(to);
+  const avail = _trBalances[from] ?? 0;  // без това прехвърляне
+  if (amount > avail + 0.005) {
+    const ok = await showConfirm(`Наличността на ${from === 'bank' ? 'банката' : src.label} е ${avail.toFixed(2)} EUR, а прехвърляш ${amount.toFixed(2)} EUR.<br><br>Да продължа ли?`);
+    if (!ok) { reenable(); return; }
+  }
+  const tech = technicians.find(t => t.id == techId);
+  const dateObj = new Date(date);
+  const credit = _editTrOps.find(o => o.entry_type === 'C'), debit = _editTrOps.find(o => o.entry_type === 'D');
+  const rowUpd = sd => ({ account_code: sd.account_code, technician_name: sd.name || tech?.name, amount, cost_value: amount, date });
+  const r1 = credit ? await db.from('operations').update(rowUpd(src)).eq('id', credit.id) : { error: { message: 'липсва ред „от“' } };
+  const r2 = debit ? await db.from('operations').update(rowUpd(dst)).eq('id', debit.id) : { error: { message: 'липсва ред „към“' } };
+  const r3 = await db.from('operation_headers').update({
+    date, technician_id: techId, technician_name: tech?.name, total_cost: amount, comment: comment || null,
+    week_number: getWeekNumber(dateObj),
+    period: dateObj.getFullYear() + '.' + String(dateObj.getMonth() + 1).padStart(2, '0')
+  }).eq('id', currentEditTrId);
+  const err = r1.error || r2.error || r3.error;
+  reenable();
+  if (err) { showToast('❌ ' + err.message, 'error'); return; }
+  closeEditTransferModal();
+  showToast(`✅ Прехвърлянето е обновено: ${src.label} → ${dst.label}`, 'success');
+  loadFinance();
 }
 
 async function saveTransfer(reenableFin) {
@@ -4731,12 +4844,7 @@ async function saveTransfer(reenableFin) {
   if (!techId) { showToast('Избери техник!', 'error'); reenableFin(); return; }
   if (!date) { showToast('Избери дата!', 'error'); reenableFin(); return; }
 
-  const side = v => {
-    if (v === 'bank') return { account_code: '50301', name: null, label: 'Банка' };
-    const t = technicians.find(x => 'tech:' + x.id === v);
-    return { account_code: '50101', name: t?.name, label: t?.name || '?' };
-  };
-  const src = side(from), dst = side(to);
+  const src = transferSide(from), dst = transferSide(to);
   const avail = _trBalances[from] ?? 0;
   if (amount > avail + 0.005) {
     const ok = await showConfirm(`Наличността на ${from === 'bank' ? 'банката' : src.label} е ${avail.toFixed(2)} EUR, а прехвърляш ${amount.toFixed(2)} EUR.<br><br>Да продължа ли?`);
@@ -4818,7 +4926,10 @@ function renderTransferItem(h) {
         </div>
         <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px; flex-shrink:0;">
           <div style="font-size:15px; font-weight:800; font-family:var(--mono); color:var(--text);">${h.total_cost?.toFixed(2)} EUR</div>
-          <button onclick="deleteFinanceHeader(${h.id})" style="padding:4px 10px; border-radius:6px; border:1px solid var(--red); background:transparent; color:var(--red); font-size:11px; cursor:pointer;">🗑</button>
+          <div style="display:flex; gap:4px;">
+            <button onclick="openEditFinModal(${h.id})" style="padding:4px 10px; border-radius:6px; border:1px solid var(--border); background:var(--bg3); color:var(--text2); font-size:11px; cursor:pointer;">✏️</button>
+            <button onclick="deleteFinanceHeader(${h.id})" style="padding:4px 10px; border-radius:6px; border:1px solid var(--red); background:transparent; color:var(--red); font-size:11px; cursor:pointer;">🗑</button>
+          </div>
         </div>
       </div>
     </div>`;
@@ -4839,6 +4950,7 @@ let currentEditFinId = null;
 async function openEditFinModal(id) {
   const { data: hdr } = await db.from('operation_headers').select('*').eq('id', id).is('deleted_at', null).single();
   if (!hdr) { showToast('❌ Не намерих запис', 'error'); return; }
+  if (hdr.op_type === 'transfer') return openEditTransferModal(hdr);
 
   const { data: ops } = await db.from('operations').select('*').eq('header_id', id).is('deleted_at', null);
 
