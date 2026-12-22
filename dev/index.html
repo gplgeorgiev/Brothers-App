@@ -731,10 +731,7 @@ input.qty-big-input {
   <!-- 3а. ПРЕХВЪРЛЯНЕ: каса ↔ каса / банка (от картата „Прехвърли“ в края на Категории;
        обратно — с бутоните Разход / Приход) -->
   <div id="finTransferSection" style="display:none;">
-    <div style="display:flex; align-items:center; justify-content:space-between;">
-      <div class="section-label">Прехвърляне</div>
-      <button onclick="setFinType(_finTypeBeforeTransfer)" style="background:transparent; border:1px solid var(--border); border-radius:6px; padding:5px 10px; cursor:pointer; color:var(--text2); font-size:12px; font-weight:700; font-family:var(--font);">← Назад</button>
-    </div>
+    <div class="section-label">Прехвърляне</div>
     <div class="card">
       <div class="field">
         <label>ОТ</label>
@@ -4338,9 +4335,7 @@ const FIN_CATEGORIES = {
   ]
 };
 
-let _finTypeBeforeTransfer = 'expense';  // към кой тип води „← Назад“ от прехвърлянето
 function setFinType(type) {
-  if (type === 'transfer' && finType !== 'transfer') _finTypeBeforeTransfer = finType;
   finType = type;
   const isTr = type === 'transfer';
   document.getElementById('finTypeExpense').classList.toggle('active', type === 'expense');
