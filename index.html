@@ -1380,6 +1380,19 @@ async function fetchAllRows(makeQuery, pageSize = 1000) {
   return { data: all, error: null };
 }
 
+// Всички неизтрити редове на дадени хедъри. Supabase връща най-много 1000 реда на заявка,
+// а дълъг списък id прави заявката твърде дълга → порции по 150 хедъра, всяка със страниране.
+async function fetchOpsByHeaders(headerIds, columns) {
+  const chunks = [];
+  for (let i = 0; i < headerIds.length; i += 150) chunks.push(headerIds.slice(i, i + 150));
+  const parts = await Promise.all(chunks.map(ids => fetchAllRows(() => db.from('operations')
+    .select(columns)
+    .in('header_id', ids)
+    .is('deleted_at', null)
+    .order('id', { ascending: true }))));
+  return parts.flatMap(r => r.data || []);
+}
+
 let objects = [], products = [], allProducts = [], technicians = [];
 let timerInterval = null, timerSeconds = 0, timerRunning = false;
 let lineCounter = 0;
@@ -5003,10 +5016,7 @@ async function loadBalanceSummary() {
   const headerIds = [...new Set([...cashOps, ...bankOps].map(o => o.header_id).filter(Boolean))];
   const categoryByHeader = {};
   if (headerIds.length > 0) {
-    const { data: catOps } = await db.from('operations')
-      .select('header_id, account_code, product_name, technician_name, entry_type')
-      .in('header_id', headerIds)
-      .is('deleted_at', null);
+    const catOps = await fetchOpsByHeaders(headerIds, 'header_id, account_code, product_name, technician_name, entry_type');
     (catOps || []).forEach(o => {
       const acc = o.account_code || '';
       if (acc.startsWith('6') || acc.startsWith('7')) {
@@ -7646,10 +7656,7 @@ async function exportCashByTechnician() {
   const headerIds = [...new Set(cashOps.map(o => o.header_id).filter(Boolean))];
   const categoryByHeader = {};
   if (headerIds.length > 0) {
-    const { data: catOps } = await db.from('operations')
-      .select('header_id, account_code, product_name, technician_name, entry_type')
-      .in('header_id', headerIds)
-      .is('deleted_at', null);
+    const catOps = await fetchOpsByHeaders(headerIds, 'header_id, account_code, product_name, technician_name, entry_type');
     (catOps || []).forEach(o => {
       const acc = o.account_code || '';
       if ((acc.startsWith('6') || acc.startsWith('7')) && !categoryByHeader[o.header_id]) {
@@ -7759,10 +7766,7 @@ async function exportBankMovements() {
   const headerIds = [...new Set(bankOps.map(o => o.header_id).filter(Boolean))];
   const categoryByHeader = {};
   if (headerIds.length > 0) {
-    const { data: catOps } = await db.from('operations')
-      .select('header_id, account_code, product_name, technician_name, entry_type')
-      .in('header_id', headerIds)
-      .is('deleted_at', null);
+    const catOps = await fetchOpsByHeaders(headerIds, 'header_id, account_code, product_name, technician_name, entry_type');
     (catOps || []).forEach(o => {
       const acc = o.account_code || '';
       if ((acc.startsWith('6') || acc.startsWith('7')) && !categoryByHeader[o.header_id]) {
